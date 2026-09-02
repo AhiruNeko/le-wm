@@ -41,3 +41,9 @@ loss:
     kwargs:
       knots: 17
       num_proj: 1024
+
+wandb:
+  enabled: False
+  config:
+    entity: AhiruNeko47-hong-kong-baptist-university
+    project: LeWorldModel

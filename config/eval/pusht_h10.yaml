@@ -19,8 +19,8 @@ seed: 42
 policy: random # ckpt name or random
 
 plan_config:
-  horizon: 5
-  receding_horizon: 5
+  horizon: 10
+  receding_horizon: 10
   action_block: 5 # frameskip
 
 # evaluation from dataset (replay expert trajectories)
