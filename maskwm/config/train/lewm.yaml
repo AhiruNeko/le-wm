@@ -1,0 +1,61 @@
+defaults:
+  - _self_
+
+  - data: pusht
+  - model: lewm
+
+output_model_name: maskwm
+subdir: maskwm
+
+num_workers: 2
+train_split: 0.9
+seed: 3072
+img_size: 224
+embed_dim: 192
+history_size: 3
+
+trainer:
+  max_epochs: 100
+  devices: 1
+  accelerator: gpu
+  precision: bf16-mixed
+  gradient_clip_val: 1.0
+
+loader:
+  batch_size: 8
+  num_workers: ${num_workers}
+  persistent_workers: True
+  prefetch_factor: 3
+  pin_memory: True
+
+optimizer:
+  type: AdamW
+  lr: 5e-5
+  weight_decay: 1e-3
+
+num_preds: 1
+
+loss:
+  sigreg:
+    weight: 0.09
+    kwargs:
+      knots: 17
+      num_proj: 1024
+
+
+bg_weight: 0.00001
+area_weight: 1.0
+preview_interval: 200
+resume: null
+grad_interval: 50
+tensorboard:
+  enabled: true
+wandb:
+  enabled: true
+  mode: ${oc.env:WANDB_MODE,offline}
+  project: MaskWM
+  entity: null
+  name: null
+hydra:
+  run:
+    dir: maskwm/runs/${hydra:runtime.choices.data}/train_${now:%Y%m%d_%H%M%S_%f}
