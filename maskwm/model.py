@@ -74,7 +74,9 @@ class MaskEncoder(nn.Module):
         x = self.vit.embeddings(pixels)
         if self.training:
             self.probs = p.detach()
-            self.bg = pixels - F.interpolate(m, scale_factor=14) * self.net.residual(features)
+            correction = F.interpolate(m, scale_factor=14) * self.net.residual(features).float()
+            self.bg = pixels - correction
+            self.residual_l1 = correction.abs().sum()
             self.area = m.flatten(1).mean(1)
             x = self.dense(x, gate)
         else:

@@ -18,14 +18,14 @@ conda run -n lewm python -m maskwm.verify
 
 maskwm/runs/<任务>/<阶段和时间>/ 下保存配置及结果，外网不可用时可离线运行。
 
-- metrics.jsonl 每行记录一个批次。train 的 loss 含所有项，原版 fit/loss 只含预测和 SIGReg。val 走稀疏路径，不计算背景和面积损失。
+- metrics.jsonl 每行记录一个批次。train 的 loss 含所有项，原版 fit/loss 只含预测和 SIGReg。val 走稀疏路径，不计算背景、残差和面积损失。
 - split.pt 保存原数据索引。训练和验证不保存逐批 NPZ。保留源 HDF5，未复制整套图像。每 epoch 保存完整 Lightning 检查点，last.ckpt 为软链接。长训练请预留磁盘空间及文件数量配额。
 - 训练和验证默认每轮各保存一张首批 PNG，最多四帧，不另存预览张量。评估保存前 12 次编码的示例，CEM 重复评分可能产生相同画面。
 - 评估保存环境视频、samples.npz 的行号/轨迹/起始步、metrics.pt 原始返回值、结果文本与耗时。
 
 ## 实现说明
 
-主干按 [Takeda & Sakai (2024) Figure 1](https://doi.org/10.1016/j.cviu.2024.103939) 的三尺度结构实现，c=16。各块采用两次 Conv3×3、BatchNorm、ReLU，池化为 MaxPool2×2。按图示符号先计算解码特征减池化特征，再用最近邻上采样并拼接对应的编码特征。1×1 卷积输出单通道有符号残差，同一张残差图广播到 RGB 三通道。旧版四尺度检查点无法直接加载。以原网格位置嵌入后的 token 为输入，训练逐层对 softmax 权重做 STE 门控再归一化，推理按保留数量分组。背景核范数用每个时间切片的 Gram 矩阵特征值计算，面积损失直接取所有帧的平均 Patch 保留率。默认 bg_weight=1e-5、area_weight=1.0 为初始试验值。观察 keep 是否长期为零或接近一。验证命令检查门控梯度和两种路径的 CLS 数值一致性。
+主干按 [Takeda & Sakai (2024) Figure 1](https://doi.org/10.1016/j.cviu.2024.103939) 的三尺度结构实现，c=16。各块采用两次 Conv3×3、BatchNorm、ReLU，池化为 MaxPool2×2。按图示符号先计算解码特征减池化特征，再用最近邻上采样并拼接对应的编码特征。1×1 卷积输出单通道有符号残差，同一张残差图广播到 RGB 三通道。旧版四尺度检查点无法直接加载。以原网格位置嵌入后的 token 为输入，训练逐层对 softmax 权重做 STE 门控再归一化，推理按保留数量分组。背景核范数用每个时间切片的 Gram 矩阵特征值计算，面积损失直接取所有帧的平均 Patch 保留率。默认 bg_weight=1e-5、residual_l1_lambda=0.0043、area_weight=0。观察 keep 是否长期为零或接近一。验证命令检查门控梯度和两种路径的 CLS 数值一致性。
 
 ## 配置目录
 
@@ -54,3 +54,7 @@ wandb sync <run_dir>/wandb/offline-run-...
 copy_loss 在与 pred_loss 相同的时间对上计算直接复制当前 latent 的 MSE。dyn_score = 1 − pred_loss / copy_loss，正值表示优于复制。两者仅由日志回调计算，不参与优化。metrics.jsonl 逐批记录，TensorBoard 和 W&B 使用 train/ 与 val/ 前缀。验证曲线先按样本数汇总两种误差再计算比值。copy_loss ≤ 1e-12 时记录 null 并跳过该分数的绘图。
 
 TensorBoard 每个训练批次写入标量，刷新间隔为 1 秒。每轮第 1、11、21… 批在内存生成训练图，写入事件文件。tensorboard.image_every_batches=0 可关闭额外图像。独立 PNG、W&B 图片和验证图片默认每轮一次。网页刷新受 TensorBoard 服务与浏览器刷新设置影响。
+
+## 残差稀疏约束
+
+训练总损失为 LeWM loss + bg_weight × (bg_loss + residual_l1_lambda × residual_l1_loss) + area_weight × area_loss。对实际扣除的单通道残差 M↑ ⊙ R 取绝对值，按样本和像素求和，再按时间平均。广播到 RGB 前只计一次。0.0043 取自论文 Airport 的 L1 实验，仅作 PushT 初始值。批大小变化会影响两项的相对尺度。设 residual_l1_lambda=0 可关闭此项。JSONL 和两个面板记录 residual_l1_loss、weighted_residual_l1，面板加 train/ 前缀。

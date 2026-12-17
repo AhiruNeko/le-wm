@@ -26,8 +26,11 @@ def forward(self, batch, stage, cfg):
             gram = bg @ bg.transpose(1,2)
             nuclear = torch.linalg.eigvalsh(gram).clamp_min(1e-6).sqrt().sum(-1).mean()
         area = enc.area.mean()
-        out.update(bg_loss=nuclear, area_loss=area)
-        out['loss'] = out['loss'] + cfg.bg_weight*nuclear + cfg.area_weight*area
+        # Sum over batch and pixels, then average over time like the nuclear norm.
+        l1 = enc.residual_l1 / t
+        out.update(bg_loss=nuclear, area_loss=area, residual_l1_loss=l1)
+        out['loss'] = (out['loss'] + cfg.bg_weight * (nuclear + cfg.residual_l1_lambda * l1)
+                       + cfg.area_weight * area)
         self.log('fit/total_loss', out['loss'], on_step=True)
     out['keep'] = enc.mask.mean()
     return out
@@ -113,6 +116,9 @@ class Records(pl.Callback):
             delta = z[:, :module.cfg.history_size] - z[:, module.cfg.num_preds:]
             row['copy_loss'] = delta.square().mean().item()
         row['dyn_score'] = dynamics_score(row['pred_loss'], row['copy_loss'])
+        if stage == 'train':
+            row['weighted_residual_l1'] = (module.cfg.bg_weight * module.cfg.residual_l1_lambda
+                                           * row['residual_l1_loss'])
         with (self.path/'metrics.jsonl').open('a') as f:
             print(json.dumps(row), file=f)
         prefix = self.path/f'{stage}_{step:08}_{i}'
@@ -133,6 +139,7 @@ class Records(pl.Callback):
                 values.update(self.gradients, epoch=row['epoch'], lr=row['lr'])
                 self.gradients.clear()
                 values['train/weighted_bg'] = row['bg_loss'] * module.cfg.bg_weight
+                values['train/weighted_residual_l1'] = row['weighted_residual_l1']
                 values['train/weighted_area'] = row['area_loss'] * module.cfg.area_weight
                 self.dashboards.write(step, values, images,
                                       enc.probs.cpu().numpy() if show else None,
