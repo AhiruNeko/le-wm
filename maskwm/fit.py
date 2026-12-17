@@ -1,7 +1,6 @@
 import os
 import json
 from pathlib import Path
-import numpy as np
 
 import hydra
 import lightning.pytorch as pl
@@ -53,6 +52,11 @@ class System(pl.LightningModule):
         return [opt], [torch.optim.lr_scheduler.CosineAnnealingLR(opt, self.cfg.trainer.max_epochs)]
 
 
+def dynamics_score(pred_loss, copy_loss):
+    # A constant embedding has no meaningful relative improvement.
+    return 1.0 - pred_loss / copy_loss if copy_loss > 1e-12 else None
+
+
 class Records(pl.Callback):
     def __init__(self, path, interval):
         self.path, self.interval = path, interval
@@ -87,8 +91,11 @@ class Records(pl.Callback):
 
     def on_validation_epoch_end(self, trainer, pl_module):
         if self.dashboards and self.val_count:
-            self.dashboards.write(trainer.global_step,
-                                  {k: v/self.val_count for k,v in self.val_sum.items()})
+            means = {k: v / self.val_count for k, v in self.val_sum.items()}
+            score = dynamics_score(means['val/pred_loss'], means['val/copy_loss'])
+            if score is not None:
+                means['val/dyn_score'] = score
+            self.dashboards.write(trainer.global_step, means)
 
     def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
         self.lr = trainer.optimizers[0].param_groups[0]["lr"]
@@ -100,23 +107,36 @@ class Records(pl.Callback):
         row = dict(stage=stage, epoch=trainer.current_epoch, step=step, batch=i,
                    lr=getattr(self, 'lr', None))
         row.update({k: v.detach().item() for k,v in outputs.items() if 'loss' in k or k=='keep'})
+        # Match the exact time pairs used by lejepa_forward, for logging only.
+        with torch.no_grad():
+            z = outputs['emb'].detach().float()
+            delta = z[:, :module.cfg.history_size] - z[:, module.cfg.num_preds:]
+            row['copy_loss'] = delta.square().mean().item()
+        row['dyn_score'] = dynamics_score(row['pred_loss'], row['copy_loss'])
         with (self.path/'metrics.jsonl').open('a') as f:
             print(json.dumps(row), file=f)
         prefix = self.path/f'{stage}_{step:08}_{i}'
         enc = module.model.encoder
-        if i == 0 or i % self.interval == 0:
-            enc.save(batch['pixels'].flatten(0,1), prefix)
+        show = i == 0 and self.interval > 0 and trainer.current_epoch % self.interval == 0
+        if show:
+            enc.save(batch['pixels'].flatten(0,1), prefix, save_tensors=False)
         if self.dashboards and (self.dashboards.tb or self.dashboards.run):
-            show = i % self.interval == 0
-            images = preview(enc, batch['pixels'].flatten(0,1), prefix, stage) if show else None
+            interval = module.cfg.tensorboard.image_every_batches
+            live = (stage == 'train' and self.dashboards.tb is not None
+                    and interval > 0 and i % interval == 0)
+            images = preview(enc, batch['pixels'].flatten(0,1), stage) if show or live else None
             values = {f'{stage}/{k}': v for k,v in row.items() if 'loss' in k or k == 'keep'}
             values[stage + '/weighted_sigreg'] = row['sigreg_loss'] * module.cfg.loss.sigreg.weight
             if stage == 'train':
+                if row['dyn_score'] is not None:
+                    values['train/dyn_score'] = row['dyn_score']
                 values.update(self.gradients, epoch=row['epoch'], lr=row['lr'])
                 self.gradients.clear()
                 values['train/weighted_bg'] = row['bg_loss'] * module.cfg.bg_weight
                 values['train/weighted_area'] = row['area_loss'] * module.cfg.area_weight
-                self.dashboards.write(step, values, images, enc.probs.cpu().numpy() if show else None)
+                self.dashboards.write(step, values, images,
+                                      enc.probs.cpu().numpy() if show else None,
+                                      tb_only_images=not show)
             else:
                 n = len(batch['pixels'])
                 self.val_count += n
@@ -124,8 +144,6 @@ class Records(pl.Callback):
                     self.val_sum[key] = self.val_sum.get(key, 0.) + n*value
                 if images:
                     self.dashboards.write(step, {}, images)
-        np.savez_compressed(str(prefix)+'.npz', mask=np.packbits(enc.mask.cpu().numpy().astype('uint8'),axis=-1),
-                            action=batch['action'].cpu().numpy())
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
         self.record(trainer, pl_module, outputs, batch, batch_idx, 'train')
@@ -179,7 +197,7 @@ def run(cfg):
     checkpoint = pl.callbacks.ModelCheckpoint(dirpath=run_dir, save_last="link",
                                               save_top_k=-1, every_n_epochs=1)
     trainer = pl.Trainer(**cfg.trainer, default_root_dir=run_dir,
-                         callbacks=[Records(run_dir,cfg.preview_interval), checkpoint],
+                         callbacks=[Records(run_dir,cfg.preview_every_epochs), checkpoint],
                          num_sanity_val_steps=0, logger=False)
     trainer.fit(world_model, train_dataloaders=train, val_dataloaders=val, ckpt_path=cfg.resume)
 

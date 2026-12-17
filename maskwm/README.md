@@ -19,8 +19,8 @@ conda run -n lewm python -m maskwm.verify
 maskwm/runs/<任务>/<阶段和时间>/ 下保存配置及结果，外网不可用时可离线运行。
 
 - metrics.jsonl 每行记录一个批次。train 的 loss 含所有项，原版 fit/loss 只含预测和 SIGReg。val 走稀疏路径，不计算背景和面积损失。
-- split.pt 保存原数据索引。每批 npz 保存归一化动作、按 B×T 顺序排列的二值 mask，用 np.unpackbits(data['mask'], axis=-1) 还原。保留源 HDF5，未复制整套图像。每 epoch 保存完整 Lightning 检查点，last.ckpt 为软链接。长训练请预留磁盘空间及文件数量配额。
-- 每个 epoch 首批及每 preview_interval 批保存最多四帧原图与半透明遮罩对照 PNG，以及归一化输入和 mask 的 pt。评估保存前 12 次编码的示例，CEM 重复评分可能产生相同画面。
+- split.pt 保存原数据索引。训练和验证不保存逐批 NPZ。保留源 HDF5，未复制整套图像。每 epoch 保存完整 Lightning 检查点，last.ckpt 为软链接。长训练请预留磁盘空间及文件数量配额。
+- 训练和验证默认每轮各保存一张首批 PNG，最多四帧，不另存预览张量。评估保存前 12 次编码的示例，CEM 重复评分可能产生相同画面。
 - 评估保存环境视频、samples.npz 的行号/轨迹/起始步、metrics.pt 原始返回值、结果文本与耗时。
 
 ## 实现说明
@@ -47,4 +47,10 @@ bash maskwm/train_pusht.sh wandb.enabled=false tensorboard.enabled=false
 wandb sync <run_dir>/wandb/offline-run-...
 ```
 
-每个训练目录包含 tensorboard/ 和 wandb/。训练指标逐批写入，验证指标按样本数加权汇总。grad_interval 控制裁剪前梯度范数的记录间隔，preview_interval 控制每轮首批以后的预览及训练概率直方图间隔。训练图从左至右为原图、遮罩、实际扣除的残差（中灰为零）、估计背景。验证图只含原图和遮罩。
+每个训练目录包含 tensorboard/ 和 wandb/。训练指标逐批写入，验证指标按样本数加权汇总。grad_interval 控制裁剪前梯度范数的记录间隔，preview_every_epochs 控制独立 PNG、W&B 预览及训练概率直方图的轮次间隔，从第一轮开始，设为 0 可关闭。训练图从左至右为原图、遮罩、实际扣除的残差（中灰为零）、估计背景。验证图只含原图和遮罩。
+
+## 动力学监控
+
+copy_loss 在与 pred_loss 相同的时间对上计算直接复制当前 latent 的 MSE。dyn_score = 1 − pred_loss / copy_loss，正值表示优于复制。两者仅由日志回调计算，不参与优化。metrics.jsonl 逐批记录，TensorBoard 和 W&B 使用 train/ 与 val/ 前缀。验证曲线先按样本数汇总两种误差再计算比值。copy_loss ≤ 1e-12 时记录 null 并跳过该分数的绘图。
+
+TensorBoard 每个训练批次写入标量，刷新间隔为 1 秒。每轮第 1、11、21… 批在内存生成训练图，写入事件文件。tensorboard.image_every_batches=0 可关闭额外图像。独立 PNG、W&B 图片和验证图片默认每轮一次。网页刷新受 TensorBoard 服务与浏览器刷新设置影响。

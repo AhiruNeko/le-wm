@@ -92,12 +92,17 @@ class MaskEncoder(nn.Module):
         return SimpleNamespace(last_hidden_state=self.vit.layernorm(x))
 
     @torch.no_grad()
-    def save(self, pixels, path):
+    def preview_pair(self, pixels):
         x = pixels[:4].float().cpu()
         rgb = (x * torch.tensor([.229,.224,.225])[:,None,None] +
                torch.tensor([.485,.456,.406])[:,None,None]).clamp(0,1)
         mask = self.mask[:4].cpu()
         shade = .65 * (1 - F.interpolate(mask, scale_factor=14))
         overlay = rgb*(1-shade) + shade*torch.tensor([.15,.24,.6])[:,None,None]
-        save_image(torch.cat([rgb, overlay], 3), str(path)+'.png', nrow=1)
-        torch.save(dict(pixels=x, mask=mask), str(path)+'.pt')
+        return torch.cat([rgb, overlay], 3)
+
+    @torch.no_grad()
+    def save(self, pixels, path, *, save_tensors=True):
+        save_image(self.preview_pair(pixels), str(path)+'.png', nrow=1)
+        if save_tensors:
+            torch.save(dict(pixels=pixels[:4].float().cpu(), mask=self.mask[:4].cpu()), str(path)+'.pt')

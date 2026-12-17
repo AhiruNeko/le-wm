@@ -22,7 +22,7 @@ trainer:
   gradient_clip_val: 1.0
 
 loader:
-  batch_size: 8
+  batch_size: 64
   num_workers: ${num_workers}
   persistent_workers: True
   prefetch_factor: 3
@@ -44,12 +44,13 @@ loss:
 
 
 bg_weight: 0.00001
-area_weight: 1.0
-preview_interval: 200
+area_weight: 0.005
+preview_every_epochs: 1  # 0 disables epoch previews
 resume: null
 grad_interval: 50
 tensorboard:
   enabled: true
+  image_every_batches: 100  # 0 disables extra live previews
 wandb:
   enabled: true
   mode: ${oc.env:WANDB_MODE,offline}

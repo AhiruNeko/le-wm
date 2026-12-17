@@ -3,7 +3,7 @@ import logging
 import numpy as np
 import torch
 from omegaconf import OmegaConf
-from PIL import Image
+from torchvision.utils import make_grid
 
 log = logging.getLogger(__name__)
 
@@ -14,7 +14,7 @@ class Dashboards:
         if cfg.tensorboard.enabled:
             try:
                 from torch.utils.tensorboard import SummaryWriter
-                self.tb = SummaryWriter(str(path / 'tensorboard'), flush_secs=5)
+                self.tb = SummaryWriter(str(path / 'tensorboard'), flush_secs=1)
                 self.tb.add_text('config', '    ' + OmegaConf.to_yaml(cfg, resolve=True).replace('\n', '\n    '))
             except Exception:
                 log.exception('TensorBoard unavailable; continuing with local records')
@@ -33,7 +33,7 @@ class Dashboards:
             except Exception:
                 log.exception('W&B unavailable; continuing with local records')
 
-    def write(self, step, metrics, images=None, probs=None):
+    def write(self, step, metrics, images=None, probs=None, *, tb_only_images=False):
         if self.tb:
             for key, value in metrics.items():
                 self.tb.add_scalar(key, value, step)
@@ -43,6 +43,8 @@ class Dashboards:
                 self.tb.add_histogram('train/mask_probability', probs, step, bins=32)
         if self.run:
             data = dict(metrics, step=step)
+            if tb_only_images:
+                images = None
             for key, image in (images or {}).items():
                 data[key] = self.wb.Image(image)
             if probs is not None:
@@ -57,12 +59,11 @@ class Dashboards:
 
 
 @torch.no_grad()
-def preview(enc, pixels, prefix, stage):
-    with Image.open(str(prefix) + '.png') as png:
-        pair = np.array(png.convert('RGB'))
+def preview(enc, pixels, stage):
+    grid = make_grid(enc.preview_pair(pixels), nrow=1)
+    pair = grid.mul(255).round().byte().permute(1, 2, 0).numpy()
     if stage == 'val':
         return {'val/original_mask': pair}
-    from torchvision.utils import make_grid
     x = pixels[:4].float()
     bg = enc.bg[:4].float()
     std = x.new_tensor([.229, .224, .225])[:, None, None]
